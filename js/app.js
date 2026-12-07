@@ -79,19 +79,50 @@
     }
   }
 
+  function readBookings() {
+    try {
+      const raw = sessionStorage.getItem(STORAGE_KEYS.BOOKINGS);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeBookings(bookings) {
+    try {
+      sessionStorage.setItem(STORAGE_KEYS.BOOKINGS, JSON.stringify(bookings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  function clearBookingsOnLoad() {
+    try {
+      localStorage.removeItem(STORAGE_KEYS.BOOKINGS);
+      sessionStorage.removeItem(STORAGE_KEYS.BOOKINGS);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   function setBackgroundScrollLocked(locked) {
     document.documentElement.classList.toggle("no-scroll", Boolean(locked));
     document.body.classList.toggle("no-scroll", Boolean(locked));
   }
 
   function getBookingsCount() {
-    const bookings = readStorage(STORAGE_KEYS.BOOKINGS, []);
+    const bookings = readBookings();
     return Array.isArray(bookings) ? bookings.length : 0;
   }
 
+  function findBellButton() {
+    const bellIcon = document.querySelector(".header-right .fa-bell, .header-right [data-icon='bell']");
+    return bellIcon ? bellIcon.closest("button, a") : null;
+  }
+
   function syncBellBadge() {
-    const bellIcon = document.querySelector(".header-right .fa-bell");
-    const bellBtn = bellIcon ? bellIcon.closest("button") : null;
+    const bellBtn = findBellButton();
     if (!bellBtn) return;
 
     bellBtn.classList.add("position-relative");
@@ -102,6 +133,7 @@
       badge = document.createElement("span");
       badge.className =
         "notif-count-badge position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger";
+      badge.style.zIndex = "5";
       bellBtn.appendChild(badge);
     }
 
@@ -315,11 +347,11 @@
           <div class="modal-content bg-dark text-light border-danger">
             <div class="modal-header border-secondary">
               <h5 class="modal-title fw-bold" id="relaxInfoModalTitle">Information</h5>
-              <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+              <button type="button" class="btn-close btn-close-white relax-close-modal" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body" id="relaxInfoModalBody"></div>
             <div class="modal-footer border-secondary">
-              <button type="button" class="btn btn-danger" data-bs-dismiss="modal">Close</button>
+              <button type="button" class="btn btn-danger relax-close-modal" data-bs-dismiss="modal">Close</button>
             </div>
           </div>
         </div>
@@ -328,16 +360,80 @@
     document.body.insertAdjacentHTML("beforeend", modalHtml);
   }
 
+  function closeInfoModal() {
+    const modalEl = document.getElementById("relaxInfoModal");
+    if (!modalEl) return;
+    try {
+      if (window.bootstrap && window.bootstrap.Modal) {
+        const inst = window.bootstrap.Modal.getInstance(modalEl);
+        if (inst) inst.hide();
+      }
+    } catch {
+      // Fallback below
+    }
+    modalEl.classList.remove("show");
+    modalEl.style.display = "none";
+    modalEl.setAttribute("aria-hidden", "true");
+    document.querySelectorAll(".modal-backdrop").forEach(b => b.remove());
+    setBackgroundScrollLocked(false);
+  }
+
   function openInfoModal(title, htmlBody) {
     ensureInfoModal();
     setTextById("relaxInfoModalTitle", title);
     const bodyEl = document.getElementById("relaxInfoModalBody");
     if (bodyEl) bodyEl.innerHTML = htmlBody;
     const modalEl = document.getElementById("relaxInfoModal");
-    if (modalEl && window.bootstrap && window.bootstrap.Modal) {
-      setBackgroundScrollLocked(true);
-      window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    if (!modalEl) return;
+
+    setBackgroundScrollLocked(true);
+    let openedViaBootstrap = false;
+    try {
+      if (window.bootstrap && window.bootstrap.Modal) {
+        window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        openedViaBootstrap = modalEl.classList.contains("show") || getComputedStyle(modalEl).display !== "none";
+      }
+    } catch {
+      openedViaBootstrap = false;
     }
+
+    if (!openedViaBootstrap) {
+      modalEl.classList.add("show");
+      modalEl.style.display = "block";
+      modalEl.style.backgroundColor = "rgba(0, 0, 0, 0.72)";
+      modalEl.removeAttribute("aria-hidden");
+    }
+  }
+
+  function buildBellModalContent() {
+    const bookings = readBookings();
+    const bookingHtml = bookings.length
+      ? `<div class="d-flex justify-content-between align-items-center mt-3 mb-2">
+           <h6 class="fw-bold text-warning mb-0">Your Ticket Bookings (${bookings.length})</h6>
+           <button type="button" id="clearSessionBookingsBtn" class="btn btn-sm btn-outline-danger">Clear Bookings</button>
+         </div>
+         <ul class="list-group list-group-flush mb-2">
+           ${bookings
+        .slice(0, 10)
+        .map(
+          b => `<li class="list-group-item bg-transparent text-light border-secondary px-0">
+                 <strong>${escapeHtml(b.movieTitle)}</strong> (${escapeHtml(b.format)}) — <span class="text-warning">${escapeHtml(b.bookingCode || "")}</span><br>
+                 <small class="text-secondary">${escapeHtml(b.cinema)} • ${escapeHtml(b.date)} ${escapeHtml(b.showtime)} • Seats: ${escapeHtml((b.seats || []).join(", "))} • <strong>$${Number(b.total || 0).toFixed(2)}</strong></small>
+               </li>`
+        )
+        .join("")}
+         </ul>`
+      : `<p class="text-secondary mb-0 mt-3">No ticket bookings saved yet. Open any movie to book seats!</p>`;
+
+    return `
+      <div class="alert alert-danger py-2">
+        <strong>Every Wednesday:</strong> Buy 1 Get 1 Free Ticket!
+      </div>
+      <div class="alert alert-warning py-2">
+        <strong>Year End Combo:</strong> Only $8.99 (Save $2.00) at F&amp;B!
+      </div>
+      ${bookingHtml}
+    `;
   }
 
   function applyLanguage(lang) {
@@ -402,7 +498,39 @@
     });
     window.addEventListener("storage", syncBellBadge);
 
-    // Theme toggle (Universal Event Delegation - works on every page)
+    document.addEventListener("click", e => {
+      const bellTarget = e.target.closest(
+        ".header-right .fa-bell, .header-right [data-icon='bell'], .header-right button:has(.fa-bell), .header-right a:has(.fa-bell), .header-right button:has([data-icon='bell']), .header-right a:has([data-icon='bell'])"
+      );
+      if (bellTarget) {
+        e.preventDefault();
+        e.stopPropagation();
+        syncBellBadge();
+        openInfoModal("Promotions & My Bookings", buildBellModalContent());
+        return;
+      }
+
+      if (e.target.closest(".relax-close-modal")) {
+        closeInfoModal();
+        return;
+      }
+
+      const infoModalEl = document.getElementById("relaxInfoModal");
+      if (infoModalEl && e.target === infoModalEl) {
+        closeInfoModal();
+        return;
+      }
+
+      const clearBookingsBtn = e.target.closest("#clearSessionBookingsBtn");
+      if (clearBookingsBtn) {
+        writeBookings([]);
+        syncBellBadge();
+        const bodyEl = document.getElementById("relaxInfoModalBody");
+        if (bodyEl) bodyEl.innerHTML = buildBellModalContent();
+        showToast("Cleared current session bookings");
+      }
+    });
+
     const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME) || "dark";
     applyTheme(savedTheme);
 
@@ -419,7 +547,6 @@
       applyTheme(nextTheme);
     });
 
-    // Language selector
     const langSelect = document.querySelector(".header-right #language");
     if (langSelect) {
       const savedLang = getCurrentLang();
@@ -431,45 +558,8 @@
       });
     }
 
-    // Bell badge + notifications + recent bookings
     syncBellBadge();
-    const bellIcon = document.querySelector(".header-right .fa-bell");
-    const bellBtn = bellIcon ? bellIcon.closest("button") : null;
-    if (bellBtn) {
-      bellBtn.addEventListener("click", () => {
-        syncBellBadge();
-        const bookings = readStorage(STORAGE_KEYS.BOOKINGS, []);
-        const bookingHtml = bookings.length
-          ? `<h6 class="fw-bold text-warning mt-3">Your Ticket Bookings (${bookings.length})</h6>
-             <ul class="list-group list-group-flush mb-2">
-               ${bookings
-            .slice(0, 5)
-            .map(
-              b => `<li class="list-group-item bg-transparent text-light border-secondary px-0">
-                     <strong>${escapeHtml(b.movieTitle)}</strong> (${escapeHtml(b.format)}) — <span class="text-warning">${escapeHtml(b.bookingCode || "")}</span><br>
-                     <small class="text-secondary">${escapeHtml(b.cinema)} • ${escapeHtml(b.date)} ${escapeHtml(b.showtime)} • Seats: ${escapeHtml((b.seats || []).join(", "))} • <strong>$${Number(b.total || 0).toFixed(2)}</strong></small>
-                   </li>`
-            )
-            .join("")}
-             </ul>`
-          : `<p class="text-secondary mb-0 mt-3">No ticket bookings saved yet. Open any movie to book seats!</p>`;
 
-        openInfoModal(
-          "Promotions & My Bookings",
-          `
-            <div class="alert alert-danger py-2">
-              <strong>Every Wednesday:</strong> Buy 1 Get 1 Free Ticket!
-            </div>
-            <div class="alert alert-warning py-2">
-              <strong>Year End Combo:</strong> Only $8.99 (Save $2.00) at F&amp;B!
-            </div>
-            ${bookingHtml}
-          `
-        );
-      });
-    }
-
-    // Header search redirect for non-movie-list pages
     const headerSearch = document.querySelector(".main-header .search");
     const headerSearchBtn = document.querySelector(".main-header .search-icon");
     const isFilterableMoviePage =
@@ -498,7 +588,6 @@
       }
     }
 
-    // Footer legal/info links
     const legalContent = {
       License: "<p>Relax Cinema Cambodia Web Platform &copy; 2026. Developed for educational and cinema showcase purposes.</p>",
       "Terms of Service": "<p>Tickets booked online are valid for the selected cinema branch, date, and showtime. Please arrive at least 15 minutes before showtime.</p>",
@@ -513,7 +602,6 @@
       });
     });
 
-    // Smooth scroll to top
     const scrollTopBtn = document.getElementById("scrollTop");
     if (scrollTopBtn) {
       scrollTopBtn.addEventListener("click", e => {
@@ -573,7 +661,6 @@
 
     renderNowShowing();
 
-    // Recently Viewed
     const recentEl = document.getElementById("recentlyViewedContainer");
     if (recentEl) {
       const recentIds = readStorage(STORAGE_KEYS.RECENT, []).map(Number);
@@ -1193,7 +1280,7 @@
 
     function getOccupiedSeats() {
       const occupied = new Set(["B4", "B5", "C3", "C4", "D6", "E4", "E5"]);
-      const bookings = readStorage(STORAGE_KEYS.BOOKINGS, []);
+      const bookings = readBookings();
       const curDate = dateInput ? dateInput.value : "";
       const curCinema = cinemaSelect ? cinemaSelect.value : "";
       bookings.forEach(b => {
@@ -1320,9 +1407,9 @@
           createdAt: new Date().toISOString()
         };
 
-        const bookings = readStorage(STORAGE_KEYS.BOOKINGS, []);
+        const bookings = readBookings();
         bookings.unshift(booking);
-        writeStorage(STORAGE_KEYS.BOOKINGS, bookings);
+        writeBookings(bookings);
         syncBellBadge();
 
         const receiptBody = document.getElementById("bookingReceiptBody");
@@ -1380,7 +1467,6 @@
     renderSeats();
     updateSummary();
 
-    // Related Movies
     const relatedEl = document.getElementById("relatedMoviesContainer");
     if (relatedEl) {
       const movieGenres = Array.isArray(movie.genres) ? movie.genres : [];
@@ -1398,6 +1484,8 @@
   }
 
   // ---------- Initialize App ----------
+  clearBookingsOnLoad();
+
   document.addEventListener("DOMContentLoaded", () => {
     initGlobalUI();
     initHomePage();
